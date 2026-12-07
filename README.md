@@ -1,1 +1,0 @@
-# edelivery-bts-scanner

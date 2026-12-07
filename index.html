@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>eDelivery Station Hub - Live BTS Scanner</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    body { background-color: #121212; color: #f1f1f1; font-family: 'Segoe UI', sans-serif; }
+    .card-dark { background-color: #1e1e1e; border: 1px solid #333; border-radius: 12px; }
+    .stat-box { padding: 12px; border-radius: 10px; text-align: center; }
+    .bg-total { background: #1a237e; }
+    .bg-pending { background: #e65100; }
+    .bg-scanned { background: #1b5e20; }
+    .nav-pills .nav-link { color: #bbb; background-color: #1e1e1e; border: 1px solid #333; margin-right: 5px; font-weight: 600; }
+    .nav-pills .nav-link.active { background-color: #0dcaf0; color: #000; border-color: #0dcaf0; }
+    .table-dark { --bs-table-bg: #1e1e1e; }
+    #manualInput:focus { border-color: #00e676; box-shadow: 0 0 12px rgba(0, 230, 118, 0.8); }
+
+    /* Paytm-Style Live Video Viewfinder */
+    #cameraWrapper {
+      position: relative;
+      width: 100%;
+      height: 260px;
+      background: #000;
+      border-radius: 12px;
+      overflow: hidden;
+      display: none;
+      border: 2px solid #00e676;
+    }
+    #liveVideo { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .scan-box-overlay {
+      position: absolute;
+      top: 18%; left: 10%; right: 10%; bottom: 18%;
+      border: 2px solid #00e676;
+      border-radius: 10px;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+    .scan-laser-line {
+      position: absolute;
+      top: 50%; left: 12%; right: 12%;
+      height: 2px;
+      background: #ff1744;
+      box-shadow: 0 0 8px #ff1744;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="p-2 p-md-3">
+
+<!-- ================= LOGIN SCREEN ================= -->
+<div id="loginSection" class="container mt-5" style="max-width: 400px;">
+  <div class="card-dark p-4 shadow">
+    <h4 class="text-center text-info fw-bold mb-1">📦 eDelivery Station Hub</h4>
+    <p class="text-center text-secondary small mb-4">High-Speed Live BTS / RTS Scanner</p>
+    <div id="loginError" class="alert alert-danger d-none py-2 small text-center"></div>
+    <div class="mb-3">
+      <label class="form-label small">Username</label>
+      <input type="text" id="loginUser" class="form-control bg-dark text-white border-secondary" placeholder="Enter Username">
+    </div>
+    <div class="mb-3">
+      <label class="form-label small">Password</label>
+      <input type="password" id="loginPass" class="form-control bg-dark text-white border-secondary" placeholder="Enter Password" onkeypress="if(event.key==='Enter') doLogin()">
+    </div>
+    <button id="loginBtn" class="btn btn-info w-100 fw-bold text-dark" onclick="doLogin()">🔐 Login</button>
+  </div>
+</div>
+
+<!-- ================= MAIN APP SCREEN ================= -->
+<div id="appSection" class="container d-none" style="max-width: 1020px;">
+  
+  <!-- Top Header Bar -->
+  <div class="d-flex justify-content-between align-items-center mb-3 bg-dark p-2 px-3 rounded border border-secondary">
+    <div>
+      <span class="fw-bold text-info">👤 <span id="userDisplay">User</span></span>
+      <span id="roleBadge" class="badge bg-secondary ms-1">Role</span>
+      <span id="syncBadge" class="badge bg-success ms-1">Synced</span>
+      <span id="speedBadge" class="badge bg-dark border border-info text-info ms-1">0 / hr</span>
+    </div>
+    <div>
+      <button class="btn btn-outline-info btn-sm me-1" onclick="loadData()">🔄 Refresh</button>
+      <button class="btn btn-outline-danger btn-sm" onclick="doLogout()">Logout</button>
+    </div>
+  </div>
+
+  <!-- Live Top Counters -->
+  <div class="row g-2 mb-3">
+    <div class="col-4"><div class="stat-box bg-total"><small>TOTAL PICKUP DONE</small><h3 id="statTotal" class="m-0">0</h3></div></div>
+    <div class="col-4"><div class="stat-box bg-scanned"><small>BTS DONE (RTS)</small><h3 id="statScanned" class="m-0">0</h3></div></div>
+    <div class="col-4"><div class="stat-box bg-pending"><small>PENDING BTS</small><h3 id="statPending" class="m-0">0</h3></div></div>
+  </div>
+
+  <!-- Global Live Scan Notification -->
+  <div id="alertBox" class="alert d-none fw-bold text-center py-2 mb-2" role="alert"></div>
+
+  <!-- ================= 3 MAIN NAVIGATION TABS ================= -->
+  <ul class="nav nav-pills nav-fill mb-3" id="mainTabs" role="tablist">
+    <li class="nav-item d-none" id="navTabUpload" role="presentation">
+      <button class="nav-link" id="tab-upload-btn" data-bs-toggle="pill" data-bs-target="#tabUpload" type="button" onclick="loadUsers()">📤 1. Upload & Users</button>
+    </li>
+    <li class="nav-item" id="navTabScan" role="presentation">
+      <button class="nav-link active" id="tab-scan-btn" data-bs-toggle="pill" data-bs-target="#tabScan" type="button" onclick="focusScanner()">🔫 2. Live BTS Scan (RTS)</button>
+    </li>
+    <li class="nav-item d-none" id="navTabReport" role="presentation">
+      <button class="nav-link" id="tab-report-btn" data-bs-toggle="pill" data-bs-target="#tabReport" type="button" onclick="loadData()">📊 3. BTS & Associate Report</button>
+    </li>
+  </ul>
+
+  <div class="tab-content">
+    
+    <!-- ==================== TAB 1: ADMIN UPLOAD & USER MANAGEMENT ==================== -->
+    <div class="tab-pane fade" id="tabUpload">
+      <div class="card-dark p-3 p-md-4 border-warning mb-3">
+        <h5 class="text-warning mb-2">📤 Upload Amazon MPD "Pickup Done" Excel File</h5>
+        <div class="input-group">
+          <input type="file" id="excelFile" accept=".xlsx, .xls, .csv" class="form-control bg-dark text-white border-secondary">
+          <button id="uploadBtn" class="btn btn-warning fw-bold" onclick="importExcel()">Upload MPD File</button>
+        </div>
+      </div>
+
+      <div class="card-dark p-3 p-md-4 border-info">
+        <h5 class="text-info mb-2">👥 User & Access Management</h5>
+        <div class="row g-2 mb-3">
+          <div class="col-md-3"><input type="text" id="newFullName" class="form-control form-control-sm bg-dark text-white border-secondary" placeholder="Full Name"></div>
+          <div class="col-md-3"><input type="text" id="newUsername" class="form-control form-control-sm bg-dark text-white border-secondary" placeholder="Username"></div>
+          <div class="col-md-2"><input type="text" id="newPassword" class="form-control form-control-sm bg-dark text-white border-secondary" placeholder="Password"></div>
+          <div class="col-md-2">
+            <select id="newUserRole" class="form-select form-select-sm bg-dark text-white border-secondary">
+              <option value="Scanner">Scanner (Scan Only)</option>
+              <option value="Admin">Admin (Full Access)</option>
+            </select>
+          </div>
+          <div class="col-md-2"><button class="btn btn-info btn-sm w-100 fw-bold text-dark" onclick="addUserFromUI()">➕ Save User</button></div>
+        </div>
+
+        <div class="table-responsive" style="max-height: 240px;">
+          <table class="table table-dark table-sm table-bordered align-middle text-center small mb-0">
+            <thead class="table-secondary text-dark">
+              <tr><th>Full Name</th><th>Username</th><th>Password</th><th>Role</th><th>Action</th></tr>
+            </thead>
+            <tbody id="usersTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== TAB 2: PAYTM-STYLE LIVE SCANNER ==================== -->
+    <div class="tab-pane fade show active" id="tabScan">
+      <div class="card-dark p-3 mb-3">
+        <!-- PC USB Barcode Scanner (1500+/hr mode) -->
+        <div class="d-flex justify-content-between align-items-center mb-1">
+          <label class="form-label small text-success fw-bold m-0">🔫 PC Barcode Scanner (1,500+ Parcels/Hr Ready):</label>
+          <span class="badge bg-dark border border-success text-success">Auto-Focus Locked</span>
+        </div>
+        <div class="input-group mb-3">
+          <input type="text" id="manualInput" class="form-control form-control-lg bg-dark text-white border-success" placeholder="Scan 1D / 2D Airwaybill..." autocomplete="off">
+          <button class="btn btn-success fw-bold" onclick="submitManual()">BTS Scan</button>
+        </div>
+
+        <!-- Paytm-Style Continuous Real-Time Mobile Camera -->
+        <div class="d-flex gap-2 mb-2">
+          <button type="button" class="btn btn-primary btn-lg flex-fill fw-bold" onclick="startPaytmStyleScanner()">📷 Start Paytm-Style Live Camera</button>
+          <button type="button" id="torchBtn" class="btn btn-outline-warning btn-lg fw-bold d-none" onclick="toggleTorch()">🔦</button>
+          <button type="button" class="btn btn-outline-danger btn-lg fw-bold" onclick="stopPaytmStyleScanner()">⏹ Stop</button>
+        </div>
+
+        <div id="cameraWrapper" class="mb-2">
+          <video id="liveVideo" autoplay playsinline muted></video>
+          <div class="scan-box-overlay"></div>
+          <div class="scan-laser-line"></div>
+        </div>
+        <div id="camStatusText" class="small text-info text-center"></div>
+      </div>
+
+      <!-- Live Scan Screen Sub-Tabs -->
+      <div class="card-dark p-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+          <ul class="nav nav-tabs border-secondary">
+            <li class="nav-item">
+              <button class="nav-link active text-warning bg-dark border-secondary py-1 px-2 small fw-bold" data-bs-toggle="tab" data-bs-target="#scanPendingTab">⏳ Pending BTS (<span id="scanPendingBadge">0</span>)</button>
+            </li>
+            <li class="nav-item">
+              <button class="nav-link text-success bg-dark border-secondary py-1 px-2 small fw-bold" data-bs-toggle="tab" data-bs-target="#scanDoneTab">✅ BTS Done / RTS (<span id="scanDoneBadge">0</span>)</button>
+            </li>
+          </ul>
+          <input type="text" id="scanSearchBox" class="form-control form-control-sm bg-dark text-white border-secondary" style="max-width: 240px;" placeholder="🔍 Search Tracking ID / Associate..." onkeyup="renderScanTables()">
+        </div>
+
+        <div class="tab-content">
+          <div class="tab-pane fade show active" id="scanPendingTab">
+            <div class="table-responsive" style="max-height: 260px;">
+              <table class="table table-dark table-sm table-hover small">
+                <thead><tr><th>Tracking ID</th><th>Driver ID</th><th>Last Scan By</th><th>Holder / Seller</th></tr></thead>
+                <tbody id="scanPendingBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="tab-pane fade" id="scanDoneTab">
+            <div class="table-responsive" style="max-height: 260px;">
+              <table class="table table-dark table-sm table-hover small">
+                <thead><tr><th>Tracking ID</th><th>Associate</th><th>BTS Scan Time</th><th>Scanned By</th></tr></thead>
+                <tbody id="scanDoneBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== TAB 3: BTS & ASSOCIATE REPORT ==================== -->
+    <div class="tab-pane fade" id="tabReport">
+      <div class="card-dark p-3 mb-3 border-info">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <h5 class="text-info m-0">📊 Associate-Wise Pickup Done vs BTS Report</h5>
+          <button class="btn btn-success btn-sm fw-bold" onclick="exportAssociateReportExcel()">⬇ Download Associate Wise Report</button>
+        </div>
+
+        <div class="table-responsive" style="max-height: 320px;">
+          <table class="table table-dark table-bordered table-hover text-center align-middle small">
+            <thead class="table-secondary text-dark">
+              <tr><th>Driver ID</th><th>Associate Name</th><th>Total Pickup Done</th><th>Total BTS Completed (RTS)</th><th>Pending BTS</th><th>Pending %</th></tr>
+            </thead>
+            <tbody id="reportTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card-dark p-3 border-secondary">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <ul class="nav nav-pills" id="reportDetailTabs">
+            <li class="nav-item"><button class="nav-link active py-1 px-3 small" data-bs-toggle="pill" data-bs-target="#repTotalPickup">📦 Total Pickup Done (<span id="repTotalCount">0</span>)</button></li>
+            <li class="nav-item"><button class="nav-link py-1 px-3 small" data-bs-toggle="pill" data-bs-target="#repBtsDone">✅ BTS Done / RTS (<span id="repDoneCount">0</span>)</button></li>
+            <li class="nav-item"><button class="nav-link py-1 px-3 small" data-bs-toggle="pill" data-bs-target="#repPendingBts">⏳ Pending BTS (<span id="repPendingCount">0</span>)</button></li>
+          </ul>
+          <input type="text" id="reportSearchBox" class="form-control form-control-sm bg-dark text-white border-secondary" style="max-width: 240px;" placeholder="🔍 Filter AWB / Assoc..." onkeyup="renderReportDetailTables()">
+        </div>
+
+        <div class="tab-content">
+          <div class="tab-pane fade show active" id="repTotalPickup">
+            <div class="d-flex justify-content-end mb-2"><button class="btn btn-outline-info btn-sm" onclick="exportDetailListExcel('Total_Pickup_Done')">⬇ Download Total Pickup Done Excel</button></div>
+            <div class="table-responsive" style="max-height: 300px;">
+              <table class="table table-dark table-sm table-hover small">
+                <thead><tr><th>Tracking ID</th><th>Driver ID</th><th>Associate Name</th><th>Holder Name</th><th>City</th><th>Status</th></tr></thead>
+                <tbody id="repTotalBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="tab-pane fade" id="repBtsDone">
+            <div class="d-flex justify-content-end mb-2"><button class="btn btn-outline-success btn-sm" onclick="exportDetailListExcel('BTS_Done_RTS')">⬇ Download BTS Done (RTS) Excel</button></div>
+            <div class="table-responsive" style="max-height: 300px;">
+              <table class="table table-dark table-sm table-hover small">
+                <thead><tr><th>Tracking ID</th><th>Driver ID</th><th>Associate Name</th><th>BTS Scan Time</th><th>Scanned By</th></tr></thead>
+                <tbody id="repDoneBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="tab-pane fade" id="repPendingBts">
+            <div class="d-flex justify-content-end mb-2"><button class="btn btn-outline-warning btn-sm" onclick="exportDetailListExcel('Pending_BTS')">⬇ Download Pending BTS Excel</button></div>
+            <div class="table-responsive" style="max-height: 300px;">
+              <table class="table table-dark table-sm table-hover small">
+                <thead><tr><th>Tracking ID</th><th>Driver ID</th><th>Associate Name</th><th>Holder Name</th><th>City</th><th>Status</th></tr></thead>
+                <tbody id="repPendingBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  //YAHAN APNA GOOGLE APPS SCRIPT WEB APP URL PASTE KAREIN:
+  const API_URL = "https://script.google.com/macros/s/AKfycbw_H3s-f1CbsNyuQaT5jYJNO553ZKUPMYW0354BM6LqmBC5o3JafgIT9_U0vHYVbTWZ/exec";
+
+  async function callApi(payload) {
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    });
+    return await res.json();
+  }
+
+  let currentUser = null;
+  let allPickupData = [];
+  let pendingBtsData = [];
+  let btsDoneData = [];
+  let associateReportData = [];
+  let pendingMap = new Map();
+  let doneSet = new Set();
+
+  let videoStream = null;
+  let isLiveScanning = false;
+  let scanLoopTimer = null;
+  let zxingReader = null;
+  let torchOn = false;
+  let recentScansCache = {};
+
+  let syncQueue = [];
+  let isSyncing = false;
+  let sessionScanCount = 0;
+  let sessionStartTime = null;
+
+  const inputBox = document.getElementById('manualInput');
+  const videoEl = document.getElementById('liveVideo');
+
+  window.onload = () => {
+    const saved = sessionStorage.getItem("parcelUser");
+    if (saved) {
+      currentUser = JSON.parse(saved);
+      initApp();
+    }
+  };
+
+  setInterval(() => {
+    if (currentUser && document.getElementById('tabScan').classList.contains('active')) {
+      const tag = document.activeElement.tagName;
+      if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'BUTTON') inputBox.focus();
+    }
+  }, 600);
+
+  // Flush queued scans every 2.5 seconds automatically for 1500+/hr throughput
+  setInterval(() => {
+    if (syncQueue.length > 0 && !isSyncing) flushSyncQueue();
+  }, 2500);
+
+  async function doLogin() {
+    const u = document.getElementById('loginUser').value.trim();
+    const p = document.getElementById('loginPass').value.trim();
+    const errBox = document.getElementById('loginError');
+    const btn = document.getElementById('loginBtn');
+    if (!u || !p) { errBox.innerText = "Username aur Password dono bharein!"; errBox.classList.remove('d-none'); return; }
+
+    btn.disabled = true; btn.innerText = "Checking..."; errBox.classList.add('d-none');
+    try {
+      const res = await callApi({ action: "login", username: u, password: p });
+      btn.disabled = false; btn.innerText = "🔐 Login";
+      if (res.success) {
+        currentUser = res;
+        sessionStorage.setItem("parcelUser", JSON.stringify(res));
+        initApp();
+      } else {
+        errBox.innerText = res.message; errBox.classList.remove('d-none');
+      }
+    } catch (e) {
+      btn.disabled = false; btn.innerText = "🔐 Login";
+      errBox.innerText = "API URL check karein!"; errBox.classList.remove('d-none');
+    }
+  }
+
+  function doLogout() {
+    stopPaytmStyleScanner();
+    sessionStorage.removeItem("parcelUser");
+    currentUser = null;
+    document.getElementById('appSection').classList.add('d-none');
+    document.getElementById('loginSection').classList.remove('d-none');
+  }
+
+  function initApp() {
+    document.getElementById('loginSection').classList.add('d-none');
+    document.getElementById('appSection').classList.remove('d-none');
+    document.getElementById('userDisplay').innerText = currentUser.fullName;
+    document.getElementById('roleBadge').innerText = currentUser.role;
+
+    const isAdmin = (currentUser.role.toLowerCase() === "admin");
+    if (isAdmin) {
+      document.getElementById('navTabUpload').classList.remove('d-none');
+      document.getElementById('navTabReport').classList.remove('d-none');
+      document.getElementById('roleBadge').className = "badge bg-warning text-dark ms-1";
+      new bootstrap.Tab(document.getElementById('tab-upload-btn')).show();
+      loadUsers();
+    } else {
+      document.getElementById('navTabUpload').classList.add('d-none');
+      document.getElementById('navTabReport').classList.add('d-none');
+      document.getElementById('roleBadge').className = "badge bg-info text-dark ms-1";
+      new bootstrap.Tab(document.getElementById('tab-scan-btn')).show();
+      focusScanner();
+    }
+    loadData();
+  }
+
+  async function loadUsers() {
+    if (!currentUser || currentUser.role.toLowerCase() !== "admin") return;
+    const res = await callApi({ action: "getUsers", role: currentUser.role });
+    document.getElementById('usersTableBody').innerHTML = (res.users || []).map(u => `
+      <tr>
+        <td>${u.fullName}</td><td class="fw-bold text-info">${u.username}</td><td><code>${u.password}</code></td>
+        <td><span class="badge ${u.role.toLowerCase() === 'admin' ? 'bg-warning text-dark' : 'bg-info text-dark'}">${u.role}</span></td>
+        <td>${u.username.toLowerCase() !== 'admin' ? `<button class="btn btn-outline-danger btn-sm py-0 px-2" onclick="removeUserFromUI('${u.username}')">Delete</button>` : `<span class="text-secondary small">Protected</span>`}</td>
+      </tr>
+    `).join('');
+  }
+
+  async function addUserFromUI() {
+    const fullName = document.getElementById('newFullName').value.trim();
+    const username = document.getElementById('newUsername').value.trim();
+    const password = document.getElementById('newPassword').value.trim();
+    const role = document.getElementById('newUserRole').value;
+    if (!fullName || !username || !password) return showAlert("Sabhi fields bharein!", "warning");
+
+    const res = await callApi({ action: "saveUser", user: { fullName, username, password, role }, role: currentUser.role });
+    if (res.success) {
+      showAlert("✅ " + res.message, "success");
+      document.getElementById('newFullName').value = "";
+      document.getElementById('newUsername').value = "";
+      document.getElementById('newPassword').value = "";
+      loadUsers();
+    } else showAlert("❌ " + res.message, "danger");
+  }
+
+  async function removeUserFromUI(uname) {
+    if (!confirm(`Delete user '${uname}'?`)) return;
+    const res = await callApi({ action: "deleteUser", username: uname, role: currentUser.role });
+    if (res.success) { showAlert("🗑️ " + res.message, "warning"); loadUsers(); }
+  }
+
+  function focusScanner() { setTimeout(() => inputBox.focus(), 100); }
+
+  inputBox.addEventListener("keydown", function(event) {
+    if (event.key === "Enter") { event.preventDefault(); submitManual(); }
+  });
+
+  let audioCtx = null;
+  function playBeep(type) {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      if (type === "success") { osc.frequency.value = 1200; osc.type = "sine"; osc.start(); setTimeout(() => osc.stop(), 75); }
+      else { osc.frequency.value = 180; osc.type = "sawtooth"; osc.start(); setTimeout(() => osc.stop(), 250); }
+    } catch(e) {}
+  }
+
+  function showAlert(msg, type) {
+    const box = document.getElementById('alertBox');
+    box.className = `alert alert-${type} fw-bold text-center py-2 mb-2`;
+    box.innerText = msg;
+    box.classList.remove('d-none');
+    clearTimeout(window.alertTimer);
+    window.alertTimer = setTimeout(() => box.classList.add('d-none'), 2000);
+  }
+
+  function rebuildFastIndexes() {
+    pendingMap.clear(); doneSet.clear();
+    pendingBtsData.forEach(item => pendingMap.set(item.trackingId.toUpperCase(), item));
+    btsDoneData.forEach(item => doneSet.add(item.trackingId.toUpperCase()));
+  }
+
+  function updateCountersUI() {
+    document.getElementById('statTotal').innerText = allPickupData.length;
+    document.getElementById('statScanned').innerText = btsDoneData.length;
+    document.getElementById('statPending').innerText = pendingBtsData.length;
+    document.getElementById('scanPendingBadge').innerText = pendingBtsData.length;
+    document.getElementById('scanDoneBadge').innerText = btsDoneData.length;
+    document.getElementById('repTotalCount').innerText = allPickupData.length;
+    document.getElementById('repDoneCount').innerText = btsDoneData.length;
+    document.getElementById('repPendingCount').innerText = pendingBtsData.length;
+  }
+
+  async function loadData() {
+    const res = await callApi({ action: "getData" });
+    allPickupData = res.allPickupList || [];
+    pendingBtsData = res.pendingBtsList || [];
+    btsDoneData = res.btsDoneList || [];
+    associateReportData = res.associateReport || [];
+
+    rebuildFastIndexes();
+    updateCountersUI();
+    renderScanTables();
+    renderAssociateReport();
+    renderReportDetailTables();
+  }
+
+  function renderScanTables() {
+    const q = document.getElementById('scanSearchBox').value.toLowerCase();
+    document.getElementById('scanPendingBody').innerHTML = pendingBtsData.filter(r => r.trackingId.toLowerCase().includes(q) || r.associateName.toLowerCase().includes(q)).slice(0, 100).map(r => `
+      <tr><td class="fw-bold text-warning">${r.trackingId}</td><td>${r.associateId}</td><td>${r.associateName}</td><td>${r.seller}</td></tr>
+    `).join('');
+
+    document.getElementById('scanDoneBody').innerHTML = btsDoneData.filter(r => r.trackingId.toLowerCase().includes(q) || r.associateName.toLowerCase().includes(q)).slice(0, 100).map(r => `
+      <tr><td class="fw-bold text-success">${r.trackingId}</td><td>${r.associateName}</td><td>${r.btsScanTime}</td><td>${r.scannedBy}</td></tr>
+    `).join('');
+  }
+
+  function renderAssociateReport() {
+    document.getElementById('reportTableBody').innerHTML = associateReportData.map(a => `
+      <tr>
+        <td class="fw-bold text-info">${a.associateId}</td><td class="text-start">${a.associateName}</td>
+        <td class="fw-bold">${a.totalPickupDone}</td><td class="text-success fw-bold">${a.totalBtsCompleted}</td>
+        <td class="${a.pendingBts > 0 ? 'text-warning fw-bold' : 'text-secondary'}">${a.pendingBts}</td>
+        <td><span class="badge ${a.pendingBts > 0 ? 'bg-danger' : 'bg-success'}">${a.pendingPercent}</span></td>
+      </tr>
+    `).join('');
+  }
+
+  function renderReportDetailTables() {
+    const q = document.getElementById('reportSearchBox').value.toLowerCase();
+    document.getElementById('repTotalBody').innerHTML = allPickupData.filter(r => r.trackingId.toLowerCase().includes(q) || r.associateName.toLowerCase().includes(q)).slice(0, 150).map(r => `
+      <tr><td class="fw-bold">${r.trackingId}</td><td>${r.associateId}</td><td>${r.associateName}</td><td>${r.seller}</td><td>${r.city}</td><td><span class="badge ${r.status.includes('BTS Done') ? 'bg-success' : 'bg-warning text-dark'}">${r.status}</span></td></tr>
+    `).join('');
+
+    document.getElementById('repDoneBody').innerHTML = btsDoneData.filter(r => r.trackingId.toLowerCase().includes(q) || r.associateName.toLowerCase().includes(q)).slice(0, 150).map(r => `
+      <tr><td class="fw-bold text-success">${r.trackingId}</td><td>${r.associateId}</td><td>${r.associateName}</td><td>${r.btsScanTime}</td><td>${r.scannedBy}</td></tr>
+    `).join('');
+
+    document.getElementById('repPendingBody').innerHTML = pendingBtsData.filter(r => r.trackingId.toLowerCase().includes(q) || r.associateName.toLowerCase().includes(q)).slice(0, 150).map(r => `
+      <tr><td class="fw-bold text-warning">${r.trackingId}</td><td>${r.associateId}</td><td>${r.associateName}</td><td>${r.seller}</td><td>${r.city}</td><td><span class="badge bg-warning text-dark">${r.status}</span></td></tr>
+    `).join('');
+  }
+
+  // =========================================================================
+  // PAYTM-STYLE LIVE VIDEO SCANNER (1,000+ PARCELS / HOUR ON MOBILE)
+  // =========================================================================
+  async function startPaytmStyleScanner() {
+    if (isLiveScanning) return;
+    const statusText = document.getElementById('camStatusText');
+    statusText.innerText = "Starting Live Camera...";
+
+    try {
+      videoStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+
+      const track = videoStream.getVideoTracks()[0];
+      if (track && track.getCapabilities) {
+        const caps = track.getCapabilities();
+        let adv = [];
+        if (caps.zoom) adv.push({ zoom: caps.zoom.min || 1 });
+        if (caps.focusMode && caps.focusMode.includes('continuous')) adv.push({ focusMode: 'continuous' });
+        if (adv.length > 0) track.applyConstraints({ advanced: adv }).catch(() => {});
+      }
+
+      videoEl.srcObject = videoStream;
+      await videoEl.play();
+      document.getElementById('cameraWrapper').style.display = 'block';
+      document.getElementById('torchBtn').classList.remove('d-none');
+      isLiveScanning = true;
+
+      if ('BarcodeDetector' in window) {
+        const detector = new BarcodeDetector({
+          formats: ['qr_code', 'data_matrix', 'code_128', 'code_39', 'ean_13', 'itf', 'aztec']
+        });
+        statusText.innerText = "⚡ Paytm-Style Live Auto-Scan Active (No Photo Click Needed)";
+
+        scanLoopTimer = setInterval(async () => {
+          if (!isLiveScanning || videoEl.readyState < 2) return;
+          try {
+            const barcodes = await detector.detect(videoEl);
+            if (barcodes && barcodes.length > 0) {
+              handleLiveDetection(barcodes[0].rawValue);
+            }
+          } catch (e) {}
+        }, 80); // 12.5 scans/second hardware speed
+      } else {
+        statusText.innerText = "⚡ Continuous 1D/2D Live Scanner Active";
+        zxingReader = new ZXing.BrowserMultiFormatReader();
+        zxingReader.decodeFromVideoElementContinuously(videoEl, (result) => {
+          if (result && isLiveScanning) handleLiveDetection(result.getText());
+        });
+      }
+    } catch (err) {
+      statusText.innerText = "";
+      showAlert("Camera Permission Denied! Browser settings mein Camera Allow karein.", "danger");
+    }
+  }
+
+  function handleLiveDetection(rawCode) {
+    const cleanCode = String(rawCode).trim().toUpperCase();
+    if (!cleanCode) return;
+    const now = Date.now();
+    if (recentScansCache[cleanCode] && (now - recentScansCache[cleanCode]) < 1500) return;
+    recentScansCache[cleanCode] = now;
+    processZeroDelayScan(cleanCode, "Live Mobile Camera");
+  }
+
+  function toggleTorch() {
+    if (!videoStream) return;
+    const track = videoStream.getVideoTracks()[0];
+    if (!track) return;
+    torchOn = !torchOn;
+    track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(() => {});
+  }
+
+  function stopPaytmStyleScanner() {
+    isLiveScanning = false; torchOn = false;
+    if (scanLoopTimer) { clearInterval(scanLoopTimer); scanLoopTimer = null; }
+    if (zxingReader) { try { zxingReader.reset(); } catch(e) {} zxingReader = null; }
+    if (videoStream) { videoStream.getTracks().forEach(t => t.stop()); videoStream = null; }
+    document.getElementById('cameraWrapper').style.display = 'none';
+    document.getElementById('torchBtn').classList.add('d-none');
+    document.getElementById('camStatusText').innerText = "";
+  }
+
+  // =========================================================================
+  // ZERO-DELAY SCAN ENGINE + LIVE SPEED METER (1500+ SCANS/HR)
+  // =========================================================================
+  function submitManual() {
+    const val = inputBox.value.trim().toUpperCase();
+    if (!val) return;
+    inputBox.value = "";
+    inputBox.focus();
+    processZeroDelayScan(val, "USB Scanner");
+  }
+
+  function updateSpeedMeter() {
+    if (!sessionStartTime) sessionStartTime = Date.now();
+    sessionScanCount++;
+    const elapsedHrs = Math.max((Date.now() - sessionStartTime) / 3600000, 0.001);
+    const ratePerHr = Math.round(sessionScanCount / elapsedHrs);
+    document.getElementById('speedBadge').innerText = `${ratePerHr} / hr`;
+  }
+
+  function processZeroDelayScan(tid, method) {
+    const cleanTid = String(tid).trim().toUpperCase();
+    if (!cleanTid) return;
+
+    if (doneSet.has(cleanTid)) {
+      playBeep("error");
+      showAlert(`⚠️ DUPLICATE! ${cleanTid} pehle hi scan ho chuka hai.`, "warning");
+      return;
+    }
+
+    if (pendingMap.has(cleanTid)) {
+      const item = pendingMap.get(cleanTid);
+      pendingMap.delete(cleanTid);
+      doneSet.add(cleanTid);
+
+      const nowStr = new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      item.status = "BTS Done (RTS)";
+      item.btsScanTime = nowStr;
+      item.scannedBy = `${currentUser.fullName} (${method})`;
+
+      pendingBtsData = pendingBtsData.filter(r => r.trackingId.toUpperCase() !== cleanTid);
+      btsDoneData.unshift(item);
+
+      playBeep("success");
+      updateSpeedMeter();
+      showAlert(`✅ BTS DONE (RTS): ${cleanTid} (${item.associateName})`, "success");
+      updateCountersUI();
+      renderScanTables();
+
+      enqueueBackgroundSync({ tid: cleanTid, method: method, processor: currentUser.fullName, time: nowStr });
+      return;
+    }
+
+    playBeep("error");
+    showAlert(`❌ NOT FOUND! ${cleanTid} Pickup Done list mein nahi hai.`, "danger");
+    enqueueBackgroundSync({ tid: cleanTid, method: method, processor: currentUser.fullName, time: new Date().toLocaleString() });
+  }
+
+  function enqueueBackgroundSync(scanObj) {
+    syncQueue.push(scanObj);
+    document.getElementById('syncBadge').className = "badge bg-warning text-dark ms-1";
+    document.getElementById('syncBadge').innerText = `Queued (${syncQueue.length})`;
+    if (syncQueue.length >= 15) flushSyncQueue(); // Flush immediately when 15 scans accumulate
+  }
+
+  async function flushSyncQueue() {
+    if (isSyncing || syncQueue.length === 0) return;
+    isSyncing = true;
+    const batch = syncQueue.splice(0, syncQueue.length);
+
+    try {
+      await callApi({ action: "batchScan", items: batch });
+      isSyncing = false;
+      if (syncQueue.length > 0) flushSyncQueue();
+      else {
+        document.getElementById('syncBadge').className = "badge bg-success ms-1";
+        document.getElementById('syncBadge').innerText = "Synced";
+      }
+    } catch (e) {
+      isSyncing = false;
+      syncQueue = batch.concat(syncQueue);
+    }
+  }
+
+  function importExcel() {
+    if (currentUser.role.toLowerCase() !== "admin") return;
+    const file = document.getElementById('excelFile').files[0];
+    if (!file) return showAlert("Pehle Excel file select karein!", "warning");
+
+    const btn = document.getElementById('uploadBtn');
+    btn.disabled = true; btn.innerText = "Reading Excel...";
+
+    const reader = new FileReader();
+    reader.onload = async function(e) {
+      const wb = XLSX.read(e.target.result, { type: 'binary' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const json = XLSX.utils.sheet_to_json(ws);
+      
+      const formatted = json.map(row => ({
+        trackingId: row['Tracking ID'] || row['Tracking_ID'] || row['AWB'] || Object.values(row)[0],
+        driverId: row['Driver ID'] || row['Associate_ID'] || "UNASSIGNED",
+        lastScanBy: row['Last Scan By'] || row['Associate_Name'] || "Direct / Unassigned",
+        holderName: row['Holder Name'] || row['Seller_Name'] || "-",
+        merchantName: row['Merchant Name'] || row['Holder Name'] || "-",
+        station: row['Station'] || "-",
+        orderAmount: row['Order Amount'] || 0,
+        city: row['City'] || "-",
+        postal: row['Postal'] || "-"
+      })).filter(r => r.trackingId);
+
+      const chunkSize = 1500;
+      let totalAdded = 0;
+      for (let i = 0; i < formatted.length; i += chunkSize) {
+        const chunk = formatted.slice(i, i + chunkSize);
+        showAlert(`Uploading rows ${i + 1} to ${Math.min(i + chunkSize, formatted.length)}...`, "info");
+        const res = await callApi({ action: "upload", rows: chunk, role: currentUser.role });
+        if (res.success) totalAdded += res.added;
+      }
+
+      btn.disabled = false; btn.innerText = "Upload MPD File";
+      showAlert(`✅ Total ${totalAdded} parcels upload ho gaye!`, "success");
+      loadData();
+    };
+    reader.readAsBinaryString(file);
+  }
+
+  function exportAssociateReportExcel() {
+    if (associateReportData.length === 0) return showAlert("No data!", "warning");
+    const formatted = associateReportData.map(a => ({
+      "Driver ID": a.associateId, "Associate Name": a.associateName,
+      "Total Pickup Done": a.totalPickupDone, "Total BTS Completed (RTS)": a.totalBtsCompleted,
+      "Pending BTS": a.pendingBts, "Pending %": a.pendingPercent
+    }));
+    const ws = XLSX.utils.json_to_sheet(formatted);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Associate_BTS_Report");
+    XLSX.writeFile(wb, `Associate_Wise_BTS_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
+  }
+
+  function exportDetailListExcel(type) {
+    let list = type === "Total_Pickup_Done" ? allPickupData : (type === "BTS_Done_RTS" ? btsDoneData : pendingBtsData);
+    if (list.length === 0) return showAlert(`No ${type} records!`, "warning");
+    const ws = XLSX.utils.json_to_sheet(list);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, type);
+    XLSX.writeFile(wb, `${type}_${new Date().toISOString().slice(0,10)}.xlsx`);
+  }
+</script>
+</body>
+</html>
